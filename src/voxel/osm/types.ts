@@ -29,27 +29,6 @@ export interface VoxelMapData {
   voxels: Array<[number, number, number, BlockType]>;
 }
 
-export interface OverpassNode {
-  type: 'node';
-  id: number;
-  lat: number;
-  lon: number;
-  tags?: Record<string, string>;
-}
-
-export interface OverpassWay {
-  type: 'way';
-  id: number;
-  nodes: number[];
-  tags?: Record<string, string>;
-}
-
-export type OverpassElement = OverpassNode | OverpassWay;
-
-export interface OverpassResponse {
-  elements: OverpassElement[];
-}
-
 export const OSM_PRESET_LOCATIONS: OsmPresetLocation[] = [
   {
     id: 'taipei-101',

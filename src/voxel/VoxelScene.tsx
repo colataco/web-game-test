@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { OsmPresetLocation } from './osm/types';
+import { useVoxelStore } from './useVoxelStore';
 import { VoxelHUD } from './VoxelHUD';
 import { VoxelWorld } from './VoxelWorld';
 
@@ -11,11 +12,26 @@ export function VoxelScene() {
     const container = containerRef.current;
     if (!container) return;
 
-    const world = new VoxelWorld(container);
-    worldRef.current = world;
+    // Guards against StrictMode double-mount and unmount before async physics init completes
+    let disposed = false;
+
+    VoxelWorld.create(container)
+      .then((world) => {
+        if (disposed) {
+          world.destroy();
+          return;
+        }
+        worldRef.current = world;
+      })
+      .catch((err: unknown) => {
+        console.error('VoxelWorld 初始化失敗', err);
+        const message = err instanceof Error ? err.message : '3D 場景初始化失敗';
+        useVoxelStore.getState().setMapState({ mapError: message });
+      });
 
     return () => {
-      world.destroy();
+      disposed = true;
+      worldRef.current?.destroy();
       worldRef.current = null;
     };
   }, []);

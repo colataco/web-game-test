@@ -1,11 +1,24 @@
 import * as THREE from 'three';
 import { AttackSystem } from './AttackSystem';
 import { FirstPersonHand } from './FirstPersonHand';
-import { convertOsmToVoxelMap } from './osm/osmToVoxel';
-import { fetchOsmData } from './osm/overpassClient';
+import { fetchVectorTilesForArea } from './osm/vectorTileClient';
+import {
+  chunkBoundsToLatLon,
+  convertVectorTilesToVoxelMap,
+  rasterizeVectorTilesChunk,
+} from './osm/vectorTileToVoxel';
 import type { OsmPresetLocation } from './osm/types';
 import { useVoxelStore, type VoxelAttackType } from './useVoxelStore';
-import { VoxelTerrain } from './VoxelTerrain';
+import { VoxelPhysics } from './voxelPhysics';
+import { CHUNK_SIZE, VoxelTerrain } from './VoxelTerrain';
+
+const LOAD_RADIUS = 4;
+const UNLOAD_RADIUS = 6;
+const MAX_CHUNKS_PER_FRAME = 2;
+
+type MapStreamMode =
+  | { type: 'procedural' }
+  | { type: 'vector'; originLat: number; originLon: number; metersPerVoxel: number };
 
 export interface VoxelDebugSnapshot {
   isReady: boolean;
@@ -32,6 +45,7 @@ export class VoxelWorld {
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
   private terrain: VoxelTerrain;
+  private physics: VoxelPhysics;
   private hand: FirstPersonHand;
   private attackSystem: AttackSystem;
 
@@ -63,8 +77,25 @@ export class VoxelWorld {
 
   private unsubscribeStore: (() => void) | null = null;
 
-  constructor(container: HTMLElement) {
+  // Dynamic chunk streaming state
+  private mapMode: MapStreamMode = { type: 'procedural' };
+  private mapGenerationId = 0;
+  private chunkQueue: Array<{ cx: number; cz: number }> = [];
+  private queuedChunkKeys = new Set<string>();
+  private loadingChunks = new Set<string>();
+  private lastPlayerChunkKey = '';
+
+  /** Async because the Rapier3D WASM module must be initialised before physics can run. */
+  public static async create(container: HTMLElement): Promise<VoxelWorld> {
+    const terrain = new VoxelTerrain();
+    const physics = await VoxelPhysics.create(terrain);
+    return new VoxelWorld(container, terrain, physics);
+  }
+
+  private constructor(container: HTMLElement, terrain: VoxelTerrain, physics: VoxelPhysics) {
     this.container = container;
+    this.terrain = terrain;
+    this.physics = physics;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x87ceeb);
@@ -93,13 +124,13 @@ export class VoxelWorld {
     this.scene.add(sun);
 
     // Subsystems
-    this.terrain = new VoxelTerrain();
     this.scene.add(this.terrain.group);
+    this.scene.add(this.physics.group);
 
     this.hand = new FirstPersonHand();
     this.camera.add(this.hand.root);
 
-    this.attackSystem = new AttackSystem(this.terrain);
+    this.attackSystem = new AttackSystem(this.terrain, this.physics);
     this.scene.add(this.attackSystem.group);
 
     // Place player on surface at spawn
@@ -137,9 +168,121 @@ export class VoxelWorld {
     this.pitch = -0.1;
   }
 
+  private resetStreamingState(): void {
+    this.mapGenerationId += 1;
+    this.chunkQueue = [];
+    this.queuedChunkKeys.clear();
+    this.loadingChunks.clear();
+    this.lastPlayerChunkKey = '';
+  }
+
+  private updateChunkStreaming(): void {
+    const pcx = Math.floor(this.playerPos.x / CHUNK_SIZE);
+    const pcz = Math.floor(this.playerPos.z / CHUNK_SIZE);
+    const playerChunkKey = `${pcx},${pcz}`;
+
+    if (playerChunkKey !== this.lastPlayerChunkKey) {
+      this.lastPlayerChunkKey = playerChunkKey;
+
+      // 1. Unload chunks outside UNLOAD_RADIUS
+      for (const [cx, cz] of this.terrain.getLoadedChunkCoords()) {
+        if (Math.max(Math.abs(cx - pcx), Math.abs(cz - pcz)) > UNLOAD_RADIUS) {
+          const removedCols = this.terrain.unloadChunk(cx, cz);
+          if (removedCols.length > 0) {
+            this.physics.removeColumns(removedCols);
+          }
+        }
+      }
+
+      // 2. Enqueue missing chunks within LOAD_RADIUS, nearest first
+      const missing: Array<{ cx: number; cz: number; distSq: number }> = [];
+      for (let dx = -LOAD_RADIUS; dx <= LOAD_RADIUS; dx++) {
+        for (let dz = -LOAD_RADIUS; dz <= LOAD_RADIUS; dz++) {
+          const cx = pcx + dx;
+          const cz = pcz + dz;
+          const key = `${cx},${cz}`;
+          if (
+            this.terrain.hasChunk(cx, cz) ||
+            this.queuedChunkKeys.has(key) ||
+            this.loadingChunks.has(key)
+          ) {
+            continue;
+          }
+          missing.push({ cx, cz, distSq: dx * dx + dz * dz });
+        }
+      }
+      missing.sort((a, b) => a.distSq - b.distSq);
+      for (const item of missing) {
+        const key = `${item.cx},${item.cz}`;
+        this.queuedChunkKeys.add(key);
+        this.chunkQueue.push({ cx: item.cx, cz: item.cz });
+      }
+    }
+
+    // 3. Process up to MAX_CHUNKS_PER_FRAME chunks this frame
+    let processed = 0;
+    while (processed < MAX_CHUNKS_PER_FRAME && this.chunkQueue.length > 0) {
+      const next = this.chunkQueue.shift()!;
+      const key = `${next.cx},${next.cz}`;
+      this.queuedChunkKeys.delete(key);
+
+      if (this.terrain.hasChunk(next.cx, next.cz) || this.loadingChunks.has(key)) continue;
+      if (Math.max(Math.abs(next.cx - pcx), Math.abs(next.cz - pcz)) > UNLOAD_RADIUS) continue;
+
+      if (this.mapMode.type === 'procedural') {
+        const cells = this.terrain.generateProceduralChunk(next.cx, next.cz);
+        const cols = this.terrain.loadChunkVoxels(next.cx, next.cz, cells);
+        if (cols.length > 0) this.physics.refreshColumns(cols);
+        processed += 1;
+      } else {
+        const mode = this.mapMode;
+        const genId = this.mapGenerationId;
+        this.loadingChunks.add(key);
+        const area = chunkBoundsToLatLon(
+          next.cx,
+          next.cz,
+          CHUNK_SIZE,
+          mode.originLat,
+          mode.originLon,
+          mode.metersPerVoxel
+        );
+        void fetchVectorTilesForArea(area.lat, area.lon, area.radiusMeters)
+          .then((tiles) => {
+            if (this.destroyed || this.mapGenerationId !== genId) return;
+            if (this.terrain.hasChunk(next.cx, next.cz)) return;
+            const curPcx = Math.floor(this.playerPos.x / CHUNK_SIZE);
+            const curPcz = Math.floor(this.playerPos.z / CHUNK_SIZE);
+            if (Math.max(Math.abs(next.cx - curPcx), Math.abs(next.cz - curPcz)) > UNLOAD_RADIUS) {
+              return;
+            }
+            const cells = rasterizeVectorTilesChunk(tiles, {
+              cx: next.cx,
+              cz: next.cz,
+              chunkSize: CHUNK_SIZE,
+              originLat: mode.originLat,
+              originLon: mode.originLon,
+              metersPerVoxel: mode.metersPerVoxel,
+            });
+            const cols = this.terrain.loadChunkVoxels(next.cx, next.cz, cells);
+            if (cols.length > 0) this.physics.refreshColumns(cols);
+          })
+          .catch(() => {
+            // Silently ignore transient chunk fetch errors; chunk can be retried on next move
+          })
+          .finally(() => {
+            this.loadingChunks.delete(key);
+          });
+        processed += 1;
+      }
+    }
+  }
+
   public loadProceduralMap(): void {
+    this.mapMode = { type: 'procedural' };
+    this.resetStreamingState();
     this.attackSystem.clear();
     this.terrain.generateProcedural();
+    this.physics.reset();
     this.resetPlayerPosition(0, 7);
     useVoxelStore.getState().setMapState({
       activeMapName: '程序化地形',
@@ -170,10 +313,10 @@ export class VoxelWorld {
     store.setMapState({ isLoadingMap: true, mapError: null });
 
     try {
-      const osm = await fetchOsmData(lat, lon, radiusMeters);
+      const tiles = await fetchVectorTilesForArea(lat, lon, radiusMeters);
       if (this.destroyed) return;
 
-      const mapData = convertOsmToVoxelMap(osm, {
+      const mapData = convertVectorTilesToVoxelMap(tiles, {
         name,
         centerLat: lat,
         centerLon: lon,
@@ -181,8 +324,16 @@ export class VoxelWorld {
         metersPerVoxel,
       });
 
+      this.mapMode = {
+        type: 'vector',
+        originLat: lat,
+        originLon: lon,
+        metersPerVoxel,
+      };
+      this.resetStreamingState();
       this.attackSystem.clear();
       this.terrain.loadVoxelMap(mapData);
+      this.physics.reset();
       this.resetPlayerPosition(mapData.spawn.x, mapData.spawn.z);
 
       useVoxelStore.getState().setMapState({
@@ -193,7 +344,7 @@ export class VoxelWorld {
       useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
     } catch (err) {
       if (this.destroyed) return;
-      const message = err instanceof Error ? err.message : 'OSM 圖資載入失敗';
+      const message = err instanceof Error ? err.message : '向量圖磚載入失敗';
       useVoxelStore.getState().setMapState({
         isLoadingMap: false,
         mapError: message,
@@ -211,7 +362,7 @@ export class VoxelWorld {
         y: Math.round(this.playerPos.y * 100) / 100,
         z: Math.round(this.playerPos.z * 100) / 100,
       },
-      debrisCount: this.attackSystem.getDebrisCount(),
+      debrisCount: this.physics.getBodyCount(),
       fps: this.currentFps,
     };
   }
@@ -231,8 +382,10 @@ export class VoxelWorld {
   }
 
   public resetTerrain(): void {
+    this.resetStreamingState();
     this.attackSystem.clear();
     this.terrain.reset();
+    this.physics.reset();
     this.resetPlayerPosition();
     useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
   }
@@ -257,6 +410,8 @@ export class VoxelWorld {
     dom.addEventListener('pointercancel', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.clearMovementInputs);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.onResize);
   }
 
@@ -300,7 +455,29 @@ export class VoxelWorld {
     }
   };
 
+  private clearMovementInputs = (): void => {
+    this.keys.clear();
+    this.touchMoveForward = 0;
+    this.touchMoveRight = 0;
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.clearMovementInputs();
+    }
+  };
+
   private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+
     this.keys.add(e.code);
     if (e.code === 'Space') {
       this.triggerJump();
@@ -324,6 +501,12 @@ export class VoxelWorld {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
   };
+
+  /** Ground height under the player: the highest solid surface (terrain or falling debris) below the eye. */
+  private groundTopAt(x: number, z: number): number {
+    const surface = this.physics.getSurfaceY(x, z, this.playerPos.y);
+    return surface ?? this.terrain.getHeightAt(x, z);
+  }
 
   private loop = (now: number): void => {
     if (this.destroyed) return;
@@ -351,15 +534,23 @@ export class VoxelWorld {
         .normalize()
         .multiplyScalar(moveSpeed * dt);
 
-      const bound = this.terrain.halfSize - 1.2;
-      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x + move.x, -bound, bound);
-      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z + move.z, -bound, bound);
+      const nextX = this.playerPos.x + move.x;
+      const nextZ = this.playerPos.z + move.z;
+      const nextCx = Math.floor(nextX / CHUNK_SIZE);
+      const nextCz = Math.floor(nextZ / CHUNK_SIZE);
+      if (this.terrain.hasChunk(nextCx, nextCz)) {
+        this.playerPos.x = nextX;
+        this.playerPos.z = nextZ;
+      }
     }
 
-    // Gravity & simple ground collision
+    // Stream chunks around the player
+    this.updateChunkStreaming();
+
+    // Gravity & ground collision (terrain columns + falling rigid bodies)
     this.playerVelY -= 20 * dt;
     this.playerPos.y += this.playerVelY * dt;
-    const groundY = this.terrain.getHeightAt(this.playerPos.x, this.playerPos.z) + this.eyeHeight;
+    const groundY = this.groundTopAt(this.playerPos.x, this.playerPos.z) + this.eyeHeight;
     if (this.playerPos.y <= groundY) {
       this.playerPos.y = groundY;
       this.playerVelY = 0;
@@ -368,8 +559,9 @@ export class VoxelWorld {
       this.isGrounded = false;
     }
 
-    // Update attack physics & get camera shake
+    // Update attack effects & camera shake, then step rigid-body physics
     const shake = this.attackSystem.update(dt);
+    this.physics.step(dt);
     const shakeX = shake > 0 ? (Math.random() - 0.5) * shake * 0.25 : 0;
     const shakeY = shake > 0 ? (Math.random() - 0.5) * shake * 0.25 : 0;
 
@@ -407,6 +599,8 @@ export class VoxelWorld {
     dom.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.clearMovementInputs);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.onResize);
 
     if (this.unsubscribeStore) {
@@ -416,6 +610,7 @@ export class VoxelWorld {
 
     this.attackSystem.dispose();
     this.hand.dispose();
+    this.physics.dispose();
     this.terrain.dispose();
     this.renderer.dispose();
 

@@ -15,7 +15,10 @@
   },
   "dependencies": {
     "@dimforge/rapier2d-compat": "^0.21.0",
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "@mapbox/vector-tile": "^3.0.0",
     "@types/three": "^0.187.0",
+    "pbf": "^5.2.1",
     "pixi.js": "^8.23.0",
     "poly-decomp-es": "^0.4.2",
     "react": "^19.3.1",

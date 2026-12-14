@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { findDetachedGroups } from './connectivity';
 import type { VoxelAttackType } from './useVoxelStore';
-import { BLOCK_COLORS, type BlockType, type VoxelTerrain, voxelKey } from './VoxelTerrain';
+import type { VoxelPhysics } from './voxelPhysics';
+import { voxelKey, type RemovedVoxel, type VoxelTerrain } from './VoxelTerrain';
 
 /**
  * Unified attack input interface.
@@ -11,13 +13,17 @@ export interface AttackTriggerAdapter {
   triggerAttack: (type: VoxelAttackType, origin: THREE.Vector3, dir: THREE.Vector3) => void;
 }
 
-interface DebrisPiece {
-  mesh: THREE.Mesh;
-  vel: THREE.Vector3;
-  rotVel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-}
+const DEBRIS_LIFE_SECONDS = 2.5;
+const DETACHED_GROUP_LIFE_SECONDS = 30;
+
+const NEIGHBOR_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+];
 
 interface BombProjectile {
   mesh: THREE.Mesh;
@@ -37,22 +43,18 @@ export class AttackSystem implements AttackTriggerAdapter {
   public readonly group = new THREE.Group();
 
   private terrain: VoxelTerrain;
-  private debris: DebrisPiece[] = [];
+  private physics: VoxelPhysics;
   private projectiles: BombProjectile[] = [];
   private effects: VisualEffect[] = [];
 
-  private debrisGeo = new THREE.BoxGeometry(0.32, 0.32, 0.32);
-  private debrisMats = new Map<BlockType, THREE.MeshLambertMaterial>();
   private bombGeo = new THREE.SphereGeometry(0.24, 12, 12);
   private bombMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
 
   private cameraShake = 0;
 
-  constructor(terrain: VoxelTerrain) {
+  constructor(terrain: VoxelTerrain, physics: VoxelPhysics) {
     this.terrain = terrain;
-    (Object.keys(BLOCK_COLORS) as BlockType[]).forEach((type) => {
-      this.debrisMats.set(type, new THREE.MeshLambertMaterial({ color: BLOCK_COLORS[type] }));
-    });
+    this.physics = physics;
   }
 
   public triggerAttack(type: VoxelAttackType, origin: THREE.Vector3, dir: THREE.Vector3): void {
@@ -63,6 +65,68 @@ export class AttackSystem implements AttackTriggerAdapter {
       this.launchBomb(origin, normalizedDir);
     } else {
       this.performPush(origin, normalizedDir);
+    }
+  }
+
+  /**
+   * Removes voxels, then turns any cells no longer connected to bedrock into falling rigid bodies.
+   * Returns the voxels removed directly (the caller decides how to scatter them).
+   */
+  private carve(keys: Iterable<string>): RemovedVoxel[] {
+    const removed = this.terrain.removeVoxels(keys);
+    if (removed.length === 0) return removed;
+
+    const touchedColumns = new Set<string>();
+    const seeds: string[] = [];
+    for (const r of removed) {
+      touchedColumns.add(`${r.coord.x},${r.coord.z}`);
+      for (const [dx, dy, dz] of NEIGHBOR_OFFSETS) {
+        const nx = r.coord.x + dx;
+        const ny = r.coord.y + dy;
+        const nz = r.coord.z + dz;
+        if (this.terrain.hasVoxel(nx, ny, nz)) {
+          seeds.push(voxelKey(nx, ny, nz));
+        }
+      }
+    }
+
+    const groups = findDetachedGroups(this.terrain.getVoxelMap(), seeds);
+    for (const group of groups) {
+      this.terrain.removeVoxels(group.map((c) => c.key));
+      for (const c of group) {
+        touchedColumns.add(`${c.x},${c.z}`);
+      }
+      this.physics.spawnGroup(
+        group,
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 0, 0),
+        DETACHED_GROUP_LIFE_SECONDS
+      );
+    }
+
+    const columns = Array.from(touchedColumns, (col): [number, number] => {
+      const [x, z] = col.split(',').map(Number);
+      return [x, z];
+    });
+    this.physics.refreshColumns(columns);
+    return removed;
+  }
+
+  /** Spawns each removed voxel as a small falling rigid body. */
+  private scatter(removed: RemovedVoxel[], velocityFor: (pos: THREE.Vector3) => THREE.Vector3): void {
+    for (const r of removed) {
+      const pos = new THREE.Vector3(r.coord.x, r.coord.y, r.coord.z);
+      const spin = new THREE.Vector3(
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10
+      );
+      this.physics.spawnGroup(
+        [{ x: r.coord.x, y: r.coord.y, z: r.coord.z, type: r.type }],
+        velocityFor(pos),
+        spin,
+        DEBRIS_LIFE_SECONDS
+      );
     }
   }
 
@@ -100,16 +164,14 @@ export class AttackSystem implements AttackTriggerAdapter {
       }
     }
 
-    const removed = this.terrain.removeVoxels(toRemove);
-    for (const item of removed) {
-      const pos = new THREE.Vector3(item.coord.x, item.coord.y, item.coord.z);
-      const impulse = right
+    const removed = this.carve(toRemove);
+    this.scatter(removed, () =>
+      right
         .clone()
         .multiplyScalar((Math.random() - 0.5) * 4)
         .addScaledVector(dir, 2 + Math.random() * 2)
-        .add(new THREE.Vector3(0, 2.5 + Math.random() * 2, 0));
-      this.spawnDebris(pos, item.type, impulse);
-    }
+        .add(new THREE.Vector3(0, 2.5 + Math.random() * 2, 0))
+    );
   }
 
   private launchBomb(origin: THREE.Vector3, dir: THREE.Vector3): void {
@@ -147,17 +209,14 @@ export class AttackSystem implements AttackTriggerAdapter {
       }
     }
 
-    const removed = this.terrain.removeVoxels(toRemove);
-    for (const item of removed) {
-      // Cap debris count for smooth mobile FPS
-      if (this.debris.length > 140) break;
-      const pos = new THREE.Vector3(item.coord.x, item.coord.y, item.coord.z);
+    const removed = this.carve(toRemove);
+    this.scatter(removed, (pos) => {
       const outward = pos.clone().sub(center);
       if (outward.lengthSq() < 0.01) outward.set(0, 1, 0);
       outward.normalize().multiplyScalar(5 + Math.random() * 5);
       outward.y += 3 + Math.random() * 3;
-      this.spawnDebris(pos, item.type, outward);
-    }
+      return outward;
+    });
 
     this.spawnExplosionFlash(center);
     this.cameraShake = Math.max(this.cameraShake, 0.45);
@@ -188,16 +247,13 @@ export class AttackSystem implements AttackTriggerAdapter {
       }
     }
 
-    const removed = this.terrain.removeVoxels(toRemove);
-    for (const item of removed) {
-      if (this.debris.length > 140) break;
-      const pos = new THREE.Vector3(item.coord.x, item.coord.y, item.coord.z);
-      const blast = dir
+    const removed = this.carve(toRemove);
+    this.scatter(removed, () =>
+      dir
         .clone()
         .multiplyScalar(10 + Math.random() * 6)
-        .add(new THREE.Vector3((Math.random() - 0.5) * 3, 2.5 + Math.random() * 3, (Math.random() - 0.5) * 3));
-      this.spawnDebris(pos, item.type, blast);
-    }
+        .add(new THREE.Vector3((Math.random() - 0.5) * 3, 2.5 + Math.random() * 3, (Math.random() - 0.5) * 3))
+    );
 
     const wavePos = origin.clone().addScaledVector(dir, 2.4);
     this.spawnShockwaveRing(wavePos, dir, 0xa855f7);
@@ -269,26 +325,6 @@ export class AttackSystem implements AttackTriggerAdapter {
     });
   }
 
-  private spawnDebris(pos: THREE.Vector3, type: BlockType, vel: THREE.Vector3): void {
-    const mat = this.debrisMats.get(type);
-    if (!mat) return;
-    const mesh = new THREE.Mesh(this.debrisGeo, mat);
-    mesh.position.copy(pos);
-    this.group.add(mesh);
-
-    this.debris.push({
-      mesh,
-      vel,
-      rotVel: new THREE.Vector3(
-        (Math.random() - 0.5) * 10,
-        (Math.random() - 0.5) * 10,
-        (Math.random() - 0.5) * 10
-      ),
-      life: 0,
-      maxLife: 1.4 + Math.random() * 0.8,
-    });
-  }
-
   public update(dt: number): number {
     // Update projectiles
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -307,33 +343,6 @@ export class AttackSystem implements AttackTriggerAdapter {
         this.group.remove(p.mesh);
         this.projectiles.splice(i, 1);
         this.detonateAt(impactPos);
-      }
-    }
-
-    // Update debris
-    for (let i = this.debris.length - 1; i >= 0; i--) {
-      const d = this.debris[i];
-      d.life += dt;
-      d.vel.y -= 20 * dt;
-      d.mesh.position.addScaledVector(d.vel, dt);
-      d.mesh.rotation.x += d.rotVel.x * dt;
-      d.mesh.rotation.y += d.rotVel.y * dt;
-      d.mesh.rotation.z += d.rotVel.z * dt;
-
-      const floorY = this.terrain.getHeightAt(d.mesh.position.x, d.mesh.position.z) + 0.16;
-      if (d.mesh.position.y < floorY) {
-        d.mesh.position.y = floorY;
-        d.vel.y = Math.abs(d.vel.y) * 0.35;
-        d.vel.x *= 0.72;
-        d.vel.z *= 0.72;
-      }
-
-      const remaining = 1 - d.life / d.maxLife;
-      if (remaining <= 0) {
-        this.group.remove(d.mesh);
-        this.debris.splice(i, 1);
-      } else if (remaining < 0.3) {
-        d.mesh.scale.setScalar(remaining / 0.3);
       }
     }
 
@@ -360,13 +369,7 @@ export class AttackSystem implements AttackTriggerAdapter {
     return currentShake;
   }
 
-  public getDebrisCount(): number {
-    return this.debris.length;
-  }
-
   public clear(): void {
-    for (const d of this.debris) this.group.remove(d.mesh);
-    this.debris = [];
     for (const p of this.projectiles) this.group.remove(p.mesh);
     this.projectiles = [];
     for (const fx of this.effects) {
@@ -380,9 +383,7 @@ export class AttackSystem implements AttackTriggerAdapter {
 
   public dispose(): void {
     this.clear();
-    this.debrisGeo.dispose();
     this.bombGeo.dispose();
     this.bombMat.dispose();
-    for (const mat of this.debrisMats.values()) mat.dispose();
   }
 }

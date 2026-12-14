@@ -54,7 +54,7 @@ export function VoxelHUD({
               <span className="font-semibold text-cyan-300">{activeMapName}</span>
               {isLoadingMap && (
                 <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
-                  OSM 載入中...
+                  向量圖磚載入中...
                 </span>
               )}
             </div>
@@ -68,7 +68,7 @@ export function VoxelHUD({
 
           {mapMenuOpen && (
             <div className="mt-2 w-64 rounded-xl border border-white/20 bg-slate-900/95 p-3 text-xs text-slate-100 shadow-2xl backdrop-blur">
-              <div className="mb-2 font-semibold text-cyan-300">選擇地圖來源（OSM 圖資）</div>
+              <div className="mb-2 font-semibold text-cyan-300">選擇地圖來源（向量圖磚）</div>
               <div className="flex flex-col gap-1.5">
                 <button
                   type="button"
@@ -121,7 +121,7 @@ export function VoxelHUD({
                   onClick={handleCustomSubmit}
                   className="mt-1.5 min-h-[36px] w-full rounded-lg bg-cyan-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
                 >
-                  從 OSM 生成地圖
+                  從向量圖磚生成地圖
                 </button>
               </div>
             </div>
