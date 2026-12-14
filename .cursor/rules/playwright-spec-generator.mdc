@@ -1,0 +1,49 @@
+---
+description: Generate reusable Playwright E2E test plans and executable specs based on frontend/backend architecture, separating deterministic (No-AI) regression tests from AI-assisted visual/UX review tests. Apply when asked to create Playwright tests, E2E test checklists, or automated AI playtest/review scripts.
+alwaysApply: false
+---
+
+# Playwright Spec Generator (Frontend / Backend + No-AI / AI-Assisted)
+
+When asked to plan or generate Playwright tests for a project, follow this 3-stage workflow.
+
+## Stage 1: Project Architecture Discovery (Read-Only First)
+
+Before writing any test code, inspect the repository to identify:
+1. **Runtime & Dev Server**: `package.json` scripts (`dev`, `start`, `preview`), port, and base URL for `playwright.config.ts` `webServer`.
+2. **Frontend (User-Facing)**: Routes/pages (React Router, Next.js, Vue Router, SPA), core user journeys, forms, mobile/responsive viewports, and interactive widgets or `<canvas>` elements.
+3. **Backend / Admin**: Auth mechanism (JWT, session cookie, RBAC roles), API endpoints (REST/GraphQL/OpenAPI), CRUD tables (create/edit/delete/search/pagination), and error states.
+
+## Stage 2: Strict Separation of Two Test Versions
+
+Always classify every test case into one of two distinct tracks:
+
+### Track A: Deterministic Regression Tests (`No-AI`)
+- **Location**: `tests/e2e/*.spec.ts`
+- **Purpose**: Fast, 100% deterministic, zero LLM cost, safe for CI/CD.
+- **Rules**:
+  - Assert only objective conditions: zero `console.error` / `pageerror`, DOM state, API responses (`page.waitForResponse`), auth redirects, CRUD persistence, or read-only debug hooks (`window.__DEBUG__` for canvas/games).
+  - Prefer resilient locators (`getByRole`, `getByLabel`, `getByTestId`) over brittle CSS selectors.
+  - Never call external LLM APIs inside Track A specs.
+  - Avoid arbitrary `waitForTimeout` except when explicitly observing timed physics/animations.
+
+### Track B: AI-Assisted UX / Visual Review (`AI-Assisted`)
+- **Location**: `tests/ai-review/*.spec.ts` + `scripts/ai-reviewer.mjs`
+- **Purpose**: Subjective quality checks that `expect()` cannot express (visual polish, mobile safe-area overlap, copy clarity, UX flow, gameplay feel/balance).
+- **Rules**:
+  - Playwright executes key user journeys, captures prioritized screenshots (respecting `LLM_MAX_IMAGES`, default `4`), and writes structured `metrics.json` to `test-results/ai-review/`.
+  - A separate Node script (`scripts/ai-reviewer.mjs`) sends `metrics.json` + base64 screenshots (when `LLM_VISION=true`) to any OpenAI-compatible `${LLM_BASE_URL}/chat/completions` endpoint and writes `ai-review.md`.
+  - Keep Track B decoupled from CI pass/fail gates.
+
+## Stage 3: Two-Step Output & Security Guardrails
+
+1. **Step 1 — Present Test Matrix First**:
+   Before generating `.spec.ts` files, output a concise checklist grouped by:
+   - **Frontend (`No-AI`)**: Core flows, form validation, responsive/mobile layout, zero console errors.
+   - **Backend / Admin (`No-AI`)**: Auth/RBAC guards, CRUD lifecycle, API status & error handling.
+   - **Frontend & Admin (`AI-Assisted`)**: Key screenshots & metrics to evaluate with LLM.
+2. **Step 2 — Generate Executable Specs**:
+   After user confirmation (or if explicitly asked to generate immediately), create `playwright.config.ts`, the selected `*.spec.ts` files, and (for Track B) `scripts/ai-reviewer.mjs` + `.env.example`.
+3. **Secrets & Environment**:
+   - Store test credentials and LLM settings (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_VISION`, `LLM_MAX_IMAGES`) in `.env` only, never hardcoded.
+   - Ensure `.env` and `test-results/` are listed in `.gitignore`.

@@ -1,0 +1,37 @@
+{
+  "name": "gtest",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test",
+    "test:playtest": "playwright test tests/playtest.spec.ts",
+    "review:ai": "node scripts/ai-reviewer.mjs",
+    "test:review": "npm run test:playtest && npm run review:ai"
+  },
+  "dependencies": {
+    "@dimforge/rapier2d-compat": "^0.21.0",
+    "@types/three": "^0.187.0",
+    "pixi.js": "^8.23.0",
+    "poly-decomp-es": "^0.4.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "simplify-js": "^1.2.4",
+    "three": "^0.187.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
