@@ -74,6 +74,9 @@ export class VoxelWorld {
   private pointerLastX = 0;
   private pointerLastY = 0;
   private pointerDragged = false;
+  private pointerInAttackMode = false;
+  private swipeHitClose = false;
+  private lastSwipeCutTime = 0;
 
   private unsubscribeStore: (() => void) | null = null;
 
@@ -373,12 +376,23 @@ export class VoxelWorld {
 
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const origin =
-      attack === 'bomb'
+      attack === 'missile' || attack === 'grenade'
         ? this.hand.getCastOriginWorld()
         : this.camera.position.clone();
 
     this.attackSystem.triggerAttack(attack, origin, dir);
     useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
+  }
+
+  private getRayFromClientPoint(clientX: number, clientY: number): THREE.Ray {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, this.camera);
+    return raycaster.ray;
   }
 
   public resetTerrain(): void {
@@ -423,6 +437,9 @@ export class VoxelWorld {
     this.pointerLastX = e.clientX;
     this.pointerLastY = e.clientY;
     this.pointerDragged = false;
+    this.pointerInAttackMode = useVoxelStore.getState().controlMode === 'attack';
+    this.swipeHitClose = false;
+    this.lastSwipeCutTime = 0;
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
 
@@ -433,7 +450,26 @@ export class VoxelWorld {
     this.pointerLastX = e.clientX;
     this.pointerLastY = e.clientY;
 
-    if (Math.hypot(e.clientX - this.pointerStartX, e.clientY - this.pointerStartY) > 6) {
+    const totalDist = Math.hypot(e.clientX - this.pointerStartX, e.clientY - this.pointerStartY);
+
+    if (this.pointerInAttackMode) {
+      if (totalDist > 18) {
+        this.pointerDragged = true;
+        const now = performance.now();
+        if (now - this.lastSwipeCutTime >= 45) {
+          this.lastSwipeCutTime = now;
+          const ray = this.getRayFromClientPoint(e.clientX, e.clientY);
+          if (this.attackSystem.performSwipeCut(ray.origin, ray.direction)) {
+            this.swipeHitClose = true;
+            this.hand.triggerCastAnimation();
+            useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
+          }
+        }
+      }
+      return;
+    }
+
+    if (totalDist > 6) {
       this.pointerDragged = true;
     }
 
@@ -449,7 +485,40 @@ export class VoxelWorld {
     }
     this.activePointerId = null;
 
-    // Quick tap / click without dragging casts the current attack
+    if (this.pointerInAttackMode) {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+      if (this.pointerDragged) {
+        // Swipe gesture: if no close-range blocks were cut, fire a long-range sword wave
+        if (!this.swipeHitClose) {
+          const midX = (this.pointerStartX + e.clientX) * 0.5;
+          const midY = (this.pointerStartY + e.clientY) * 0.5;
+          const ray = this.getRayFromClientPoint(midX, midY);
+          const slashAngle = Math.atan2(
+            -(e.clientY - this.pointerStartY),
+            e.clientX - this.pointerStartX
+          );
+          this.hand.triggerCastAnimation();
+          this.attackSystem.launchSwordWave(this.camera.position.clone(), ray.direction, slashAngle);
+        }
+      } else {
+        // Tap / click: fire straight missile, parabolic grenade, or push toward clicked point
+        const ray = this.getRayFromClientPoint(e.clientX, e.clientY);
+        const selected = useVoxelStore.getState().selectedAttack;
+        const clickAttack: VoxelAttackType = selected === 'slice' ? 'missile' : selected;
+        const origin =
+          clickAttack === 'missile' || clickAttack === 'grenade'
+            ? this.hand.getCastOriginWorld()
+            : this.camera.position.clone();
+        this.hand.triggerCastAnimation();
+        this.attackSystem.triggerAttack(clickAttack, origin, ray.direction);
+      }
+
+      useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
+      return;
+    }
+
+    // Look mode: quick tap / click without dragging casts the current attack at center crosshair
     if (!this.pointerDragged && e.button === 0) {
       this.castCurrentAttack();
     }
@@ -481,11 +550,15 @@ export class VoxelWorld {
     this.keys.add(e.code);
     if (e.code === 'Space') {
       this.triggerJump();
+    } else if (e.code === 'KeyQ') {
+      useVoxelStore.getState().toggleControlMode();
     } else if (e.code === 'Digit1') {
       useVoxelStore.getState().setSelectedAttack('slice');
     } else if (e.code === 'Digit2') {
-      useVoxelStore.getState().setSelectedAttack('bomb');
+      useVoxelStore.getState().setSelectedAttack('missile');
     } else if (e.code === 'Digit3') {
+      useVoxelStore.getState().setSelectedAttack('grenade');
+    } else if (e.code === 'Digit4') {
       useVoxelStore.getState().setSelectedAttack('push');
     }
   };

@@ -25,10 +25,21 @@ const NEIGHBOR_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
   [0, 0, -1],
 ];
 
-interface BombProjectile {
+interface Projectile {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
+  gravity: number;
+  blastRadius: number;
   life: number;
+}
+
+interface SwordWave {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  dir: THREE.Vector3;
+  bladeAxis: THREE.Vector3;
+  speed: number;
+  remainingDist: number;
 }
 
 interface VisualEffect {
@@ -44,11 +55,14 @@ export class AttackSystem implements AttackTriggerAdapter {
 
   private terrain: VoxelTerrain;
   private physics: VoxelPhysics;
-  private projectiles: BombProjectile[] = [];
+  private projectiles: Projectile[] = [];
+  private swordWaves: SwordWave[] = [];
   private effects: VisualEffect[] = [];
 
-  private bombGeo = new THREE.SphereGeometry(0.24, 12, 12);
-  private bombMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  private missileGeo = new THREE.CylinderGeometry(0.09, 0.14, 0.72, 8);
+  private missileMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  private grenadeGeo = new THREE.SphereGeometry(0.24, 12, 12);
+  private grenadeMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
 
   private cameraShake = 0;
 
@@ -61,8 +75,10 @@ export class AttackSystem implements AttackTriggerAdapter {
     const normalizedDir = dir.clone().normalize();
     if (type === 'slice') {
       this.performSlice(origin, normalizedDir);
-    } else if (type === 'bomb') {
-      this.launchBomb(origin, normalizedDir);
+    } else if (type === 'missile') {
+      this.launchMissile(origin, normalizedDir);
+    } else if (type === 'grenade') {
+      this.launchGrenade(origin, normalizedDir);
     } else {
       this.performPush(origin, normalizedDir);
     }
@@ -174,20 +190,113 @@ export class AttackSystem implements AttackTriggerAdapter {
     );
   }
 
-  private launchBomb(origin: THREE.Vector3, dir: THREE.Vector3): void {
-    const mesh = new THREE.Mesh(this.bombGeo, this.bombMat);
+  /**
+   * Close-range swipe cut along a screen pointer ray.
+   * Returns true if a voxel within 10 units was hit and cut.
+   */
+  public performSwipeCut(origin: THREE.Vector3, dir: THREE.Vector3): boolean {
+    const normalizedDir = dir.clone().normalize();
+    const raycaster = new THREE.Raycaster(origin, normalizedDir, 0.2, 10);
+    const hit = this.terrain.raycast(raycaster, 10);
+    if (!hit) return false;
+
+    const toRemove = new Set<string>();
+    const { x: cx, y: cy, z: cz } = hit.coord;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx * dx + dy * dy + dz * dz > 2) continue;
+          const px = cx + dx;
+          const py = cy + dy;
+          const pz = cz + dz;
+          if (this.terrain.hasVoxel(px, py, pz)) {
+            toRemove.add(voxelKey(px, py, pz));
+          }
+        }
+      }
+    }
+
+    if (toRemove.size === 0) return false;
+
+    const removed = this.carve(toRemove);
+    this.scatter(removed, () =>
+      normalizedDir
+        .clone()
+        .multiplyScalar(2 + Math.random() * 2)
+        .add(new THREE.Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 2, (Math.random() - 0.5) * 3))
+    );
+    this.spawnSlashArc(hit.point.clone(), normalizedDir);
+    this.cameraShake = Math.max(this.cameraShake, 0.1);
+    return true;
+  }
+
+  /** Launches a long-range sword-energy wave aligned with the user's swipe angle. */
+  public launchSwordWave(origin: THREE.Vector3, dir: THREE.Vector3, slashAngle: number): void {
+    const normalizedDir = dir.clone().normalize();
+    const right = new THREE.Vector3().crossVectors(normalizedDir, new THREE.Vector3(0, 1, 0));
+    if (right.lengthSq() < 0.001) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(right, normalizedDir).normalize();
+
+    const bladeAxis = right
+      .clone()
+      .multiplyScalar(Math.cos(slashAngle))
+      .addScaledVector(up, Math.sin(slashAngle))
+      .normalize();
+
+    const geo = new THREE.BoxGeometry(3.4, 0.18, 0.75);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(origin).addScaledVector(normalizedDir, 1.4);
+    mesh.lookAt(mesh.position.clone().add(normalizedDir));
+    mesh.rotateZ(slashAngle);
+    this.group.add(mesh);
+
+    this.swordWaves.push({
+      mesh,
+      material: mat,
+      dir: normalizedDir,
+      bladeAxis,
+      speed: 32,
+      remainingDist: 28,
+    });
+    this.cameraShake = Math.max(this.cameraShake, 0.16);
+  }
+
+  private launchMissile(origin: THREE.Vector3, dir: THREE.Vector3): void {
+    const mesh = new THREE.Mesh(this.missileGeo, this.missileMat);
+    mesh.position.copy(origin).addScaledVector(dir, 0.8);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    this.group.add(mesh);
+
+    this.projectiles.push({
+      mesh,
+      vel: dir.clone().multiplyScalar(34),
+      gravity: 0,
+      blastRadius: 2.4,
+      life: 2.2,
+    });
+  }
+
+  private launchGrenade(origin: THREE.Vector3, dir: THREE.Vector3): void {
+    const mesh = new THREE.Mesh(this.grenadeGeo, this.grenadeMat);
     mesh.position.copy(origin).addScaledVector(dir, 0.7);
     this.group.add(mesh);
 
     this.projectiles.push({
       mesh,
-      vel: dir.clone().multiplyScalar(22).add(new THREE.Vector3(0, 2.2, 0)),
-      life: 2.5,
+      vel: dir.clone().multiplyScalar(17).add(new THREE.Vector3(0, 6.2, 0)),
+      gravity: 18,
+      blastRadius: 3.2,
+      life: 3.2,
     });
   }
 
-  private detonateAt(center: THREE.Vector3): void {
-    const radius = 2.6;
+  private detonateAt(center: THREE.Vector3, radius = 2.6): void {
     const cx = Math.round(center.x);
     const cy = Math.round(center.y);
     const cz = Math.round(center.z);
@@ -326,11 +435,13 @@ export class AttackSystem implements AttackTriggerAdapter {
   }
 
   public update(dt: number): number {
-    // Update projectiles
+    // Update projectiles (straight missiles & parabolic grenades)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
-      p.vel.y -= 14 * dt;
+      if (p.gravity > 0) {
+        p.vel.y -= p.gravity * dt;
+      }
       p.mesh.position.addScaledVector(p.vel, dt);
 
       const gx = Math.round(p.mesh.position.x);
@@ -342,7 +453,45 @@ export class AttackSystem implements AttackTriggerAdapter {
         const impactPos = p.mesh.position.clone();
         this.group.remove(p.mesh);
         this.projectiles.splice(i, 1);
-        this.detonateAt(impactPos);
+        this.detonateAt(impactPos, p.blastRadius);
+      }
+    }
+
+    // Update long-range sword waves
+    for (let i = this.swordWaves.length - 1; i >= 0; i--) {
+      const wave = this.swordWaves[i];
+      const stepDist = wave.speed * dt;
+      wave.mesh.position.addScaledVector(wave.dir, stepDist);
+      wave.remainingDist -= stepDist;
+
+      const toRemove = new Set<string>();
+      for (let across = -2; across <= 2; across++) {
+        const sample = wave.mesh.position.clone().addScaledVector(wave.bladeAxis, across * 0.75);
+        const gx = Math.round(sample.x);
+        const gy = Math.round(sample.y);
+        const gz = Math.round(sample.z);
+        if (this.terrain.hasVoxel(gx, gy, gz)) {
+          toRemove.add(voxelKey(gx, gy, gz));
+        }
+      }
+
+      if (toRemove.size > 0) {
+        const removed = this.carve(toRemove);
+        this.scatter(removed, () =>
+          wave.dir
+            .clone()
+            .multiplyScalar(3 + Math.random() * 2)
+            .add(new THREE.Vector3(0, 2 + Math.random() * 2, 0))
+        );
+      }
+
+      if (wave.remainingDist <= 0) {
+        this.group.remove(wave.mesh);
+        wave.mesh.geometry.dispose();
+        wave.material.dispose();
+        this.swordWaves.splice(i, 1);
+      } else if (wave.remainingDist < 6) {
+        wave.material.opacity = (wave.remainingDist / 6) * 0.9;
       }
     }
 
@@ -372,6 +521,12 @@ export class AttackSystem implements AttackTriggerAdapter {
   public clear(): void {
     for (const p of this.projectiles) this.group.remove(p.mesh);
     this.projectiles = [];
+    for (const w of this.swordWaves) {
+      this.group.remove(w.mesh);
+      w.mesh.geometry.dispose();
+      w.material.dispose();
+    }
+    this.swordWaves = [];
     for (const fx of this.effects) {
       this.group.remove(fx.mesh);
       fx.mesh.geometry.dispose();
@@ -383,7 +538,9 @@ export class AttackSystem implements AttackTriggerAdapter {
 
   public dispose(): void {
     this.clear();
-    this.bombGeo.dispose();
-    this.bombMat.dispose();
+    this.missileGeo.dispose();
+    this.missileMat.dispose();
+    this.grenadeGeo.dispose();
+    this.grenadeMat.dispose();
   }
 }

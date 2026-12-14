@@ -17,12 +17,19 @@ const POSE_CONFIG: Record<
     fingerCurl: 0.05,
     auraColor: 0x22d3ee,
   },
-  // 握拳蓄力
-  bomb: {
+  // 握拳蓄力（直線飛彈）
+  missile: {
     basePos: new THREE.Vector3(0.42, -0.38, -0.64),
     baseRot: new THREE.Euler(0.22, -0.2, 0.08),
     fingerCurl: 1.35,
     auraColor: 0xf97316,
+  },
+  // 托舉投擲（拋物線手榴彈）
+  grenade: {
+    basePos: new THREE.Vector3(0.45, -0.36, -0.62),
+    baseRot: new THREE.Euler(0.35, -0.28, -0.15),
+    fingerCurl: 0.95,
+    auraColor: 0x10b981,
   },
   // 掌心向前
   push: {
@@ -167,8 +174,8 @@ export class FirstPersonHand {
         // Horizontal chop across screen
         this.armPivot.position.set(-pulse * 0.32, pulse * 0.04, -pulse * 0.14);
         this.armPivot.rotation.set(-pulse * 0.25, pulse * 0.95, -pulse * 0.6);
-      } else if (this.currentAttack === 'bomb') {
-        // Punch thrust + recoil
+      } else if (this.currentAttack === 'missile' || this.currentAttack === 'grenade') {
+        // Punch thrust / throw recoil
         this.armPivot.position.set(0, pulse * 0.05, -pulse * 0.26);
         this.armPivot.rotation.set(-pulse * 0.45, 0, 0);
       } else {

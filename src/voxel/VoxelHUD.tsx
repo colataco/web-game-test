@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { OSM_PRESET_LOCATIONS, type OsmPresetLocation } from './osm/types';
 import { VOXEL_ATTACKS, useVoxelStore } from './useVoxelStore';
 
@@ -23,6 +23,8 @@ export function VoxelHUD({
 }: VoxelHUDProps) {
   const selectedAttack = useVoxelStore((s) => s.selectedAttack);
   const setSelectedAttack = useVoxelStore((s) => s.setSelectedAttack);
+  const controlMode = useVoxelStore((s) => s.controlMode);
+  const toggleControlMode = useVoxelStore((s) => s.toggleControlMode);
   const voxelCount = useVoxelStore((s) => s.voxelCount);
   const fps = useVoxelStore((s) => s.fps);
   const inputMode = useVoxelStore((s) => s.inputMode);
@@ -33,6 +35,41 @@ export function VoxelHUD({
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
   const [latInput, setLatInput] = useState('25.033964');
   const [lonInput, setLonInput] = useState('121.564468');
+  const [swipeTrail, setSwipeTrail] = useState<Array<{ x: number; y: number }>>([]);
+
+  useEffect(() => {
+    if (controlMode !== 'attack') {
+      setSwipeTrail([]);
+      return;
+    }
+
+    let activeId: number | null = null;
+    const onDown = (e: PointerEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('button, input')) return;
+      activeId = e.pointerId;
+      setSwipeTrail([{ x: e.clientX, y: e.clientY }]);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      setSwipeTrail((prev) => [...prev.slice(-14), { x: e.clientX, y: e.clientY }]);
+    };
+    const onEnd = (e: PointerEvent) => {
+      if (e.pointerId !== activeId) return;
+      activeId = null;
+      window.setTimeout(() => setSwipeTrail([]), 160);
+    };
+
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+    };
+  }, [controlMode]);
 
   const activeMeta = VOXEL_ATTACKS.find((a) => a.id === selectedAttack) ?? VOXEL_ATTACKS[0];
 
@@ -131,6 +168,17 @@ export function VoxelHUD({
         <div className="pointer-events-auto flex items-center gap-2">
           <button
             type="button"
+            onClick={toggleControlMode}
+            className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold backdrop-blur active:scale-95 ${
+              controlMode === 'attack'
+                ? 'border-amber-300 bg-amber-500 text-slate-950 shadow-lg'
+                : 'border-white/25 bg-slate-900/85 text-slate-100'
+            }`}
+          >
+            {controlMode === 'attack' ? '攻擊模式 (Q)' : '視角模式 (Q)'}
+          </button>
+          <button
+            type="button"
             onClick={() => setMapMenuOpen((v) => !v)}
             className="min-h-[44px] rounded-xl border border-cyan-400/40 bg-slate-900/85 px-3 py-2 text-xs font-semibold text-cyan-200 backdrop-blur active:scale-95"
           >
@@ -145,6 +193,21 @@ export function VoxelHUD({
           </button>
         </div>
       </div>
+
+      {/* Swipe slash trail overlay in attack mode */}
+      {swipeTrail.length >= 2 && (
+        <svg className="pointer-events-none fixed inset-0 h-full w-full">
+          <polyline
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeOpacity="0.85"
+            points={swipeTrail.map((p) => `${p.x},${p.y}`).join(' ')}
+          />
+        </svg>
+      )}
 
       {/* Center crosshair */}
       <div className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
@@ -220,8 +283,8 @@ export function VoxelHUD({
           </div>
         </div>
 
-        <div className="pointer-events-auto mx-auto flex w-full max-w-md flex-col items-center gap-1 rounded-2xl border border-white/15 bg-slate-900/80 p-2 backdrop-blur">
-          <div className="grid w-full grid-cols-3 gap-2">
+        <div className="pointer-events-auto mx-auto flex w-full max-w-lg flex-col items-center gap-1 rounded-2xl border border-white/15 bg-slate-900/80 p-2 backdrop-blur">
+          <div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-4">
             {VOXEL_ATTACKS.map((attack) => {
               const isSelected = attack.id === selectedAttack;
               return (
@@ -229,19 +292,24 @@ export function VoxelHUD({
                   key={attack.id}
                   type="button"
                   onClick={() => setSelectedAttack(attack.id)}
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold transition active:scale-95 ${
+                  className={`min-h-[44px] rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
                     isSelected
                       ? attack.accentClass
                       : 'border-white/15 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80'
                   }`}
                 >
-                  [{attack.keyHint}] {attack.label}
+                  <div>
+                    [{attack.keyHint}] {attack.label}
+                  </div>
+                  <div className="text-[10px] opacity-80">{attack.triggerHint}</div>
                 </button>
               );
             })}
           </div>
           <div className="text-[11px] text-slate-300">
-            {activeMeta.description}（拖曳旋轉視角 · 點擊畫面或按鈕施放）
+            {controlMode === 'attack'
+              ? '攻擊模式：點擊畫面發射飛彈/手榴彈 · 滑動近距刀切或遠距劍氣（按 Q 切回視角）'
+              : `${activeMeta.description}（拖曳旋轉視角 · 按 Q 切換攻擊模式）`}
           </div>
         </div>
       </div>
