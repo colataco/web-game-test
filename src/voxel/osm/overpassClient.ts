@@ -1,7 +1,9 @@
 import type { OverpassResponse, VoxelMapData } from './types';
 
 const OVERPASS_ENDPOINTS = [
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
 
@@ -71,7 +73,7 @@ export async function fetchOsmData(
   if (cached) return cached;
 
   const query = buildOverpassQuery(lat, lon, radiusMeters);
-  let lastError: Error | null = null;
+  const errors: string[] = [];
 
   for (const endpoint of OVERPASS_ENDPOINTS) {
     const controller = new AbortController();
@@ -86,23 +88,35 @@ export async function fetchOsmData(
       window.clearTimeout(timer);
 
       if (!res.ok) {
-        throw new Error(`Overpass API HTTP ${res.status}`);
+        throw new Error(`HTTP ${res.status}`);
       }
 
-      const data = (await res.json()) as OverpassResponse;
+      const rawText = (await res.text()).trim();
+      if (
+        !rawText.startsWith('{') ||
+        rawText.includes('runtime error') ||
+        rawText.includes('osm3s_osm_base')
+      ) {
+        throw new Error('伺服器回傳異常內容（runtime error）');
+      }
+
+      const data = JSON.parse(rawText) as OverpassResponse;
       if (!data || !Array.isArray(data.elements)) {
-        throw new Error('Overpass API 回傳格式無效');
+        throw new Error('回傳資料缺少 elements');
       }
 
       writeCache(cacheKey, data);
       return data;
     } catch (err) {
       window.clearTimeout(timer);
-      lastError = err instanceof Error ? err : new Error(String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`${new URL(endpoint).host}: ${msg}`);
     }
   }
 
-  throw lastError ?? new Error('無法連線至 Overpass API');
+  throw new Error(
+    `公開 OSM Overpass 伺服器目前皆暫時忙碌或維護中，請稍後再試（已嘗試 ${errors.length} 個節點）`
+  );
 }
 
 export async function loadStaticVoxelMap(url: string): Promise<VoxelMapData> {
