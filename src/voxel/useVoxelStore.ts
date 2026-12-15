@@ -3,6 +3,7 @@ import { create } from 'zustand';
 export type VoxelAttackType = 'slice' | 'missile' | 'grenade' | 'push';
 export type VoxelInputMode = 'manual' | 'camera';
 export type VoxelControlMode = 'look' | 'attack';
+export type VoxelMaterialStyle = 'pixel' | 'smooth';
 
 export interface VoxelAttackMeta {
   id: VoxelAttackType;
@@ -53,6 +54,7 @@ interface VoxelStoreState {
   selectedAttack: VoxelAttackType;
   inputMode: VoxelInputMode;
   controlMode: VoxelControlMode;
+  materialStyle: VoxelMaterialStyle;
   voxelCount: number;
   fps: number;
   activeMapName: string;
@@ -63,6 +65,8 @@ interface VoxelStoreState {
   setInputMode: (mode: VoxelInputMode) => void;
   setControlMode: (mode: VoxelControlMode) => void;
   toggleControlMode: () => void;
+  setMaterialStyle: (style: VoxelMaterialStyle) => void;
+  toggleMaterialStyle: () => void;
   setStats: (voxelCount: number, fps: number) => void;
   setMapState: (partial: {
     activeMapName?: string;
@@ -76,6 +80,7 @@ export const useVoxelStore = create<VoxelStoreState>((set) => ({
   selectedAttack: 'slice',
   inputMode: 'manual',
   controlMode: 'look',
+  materialStyle: 'pixel',
   voxelCount: 0,
   fps: 60,
   activeMapName: '程序化地形',
@@ -87,6 +92,9 @@ export const useVoxelStore = create<VoxelStoreState>((set) => ({
   setControlMode: (controlMode) => set({ controlMode }),
   toggleControlMode: () =>
     set((state) => ({ controlMode: state.controlMode === 'look' ? 'attack' : 'look' })),
+  setMaterialStyle: (materialStyle) => set({ materialStyle }),
+  toggleMaterialStyle: () =>
+    set((state) => ({ materialStyle: state.materialStyle === 'pixel' ? 'smooth' : 'pixel' })),
   setStats: (voxelCount, fps) => set({ voxelCount, fps }),
   setMapState: (partial) => set((state) => ({ ...state, ...partial })),
 }));

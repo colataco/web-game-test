@@ -9,7 +9,9 @@ export type BlockType =
   | 'building'
   | 'glass'
   | 'roof'
-  | 'water';
+  | 'water'
+  | 'scorched'
+  | 'cut';
 
 export interface OsmPresetLocation {
   id: string;

@@ -25,6 +25,8 @@ export function VoxelHUD({
   const setSelectedAttack = useVoxelStore((s) => s.setSelectedAttack);
   const controlMode = useVoxelStore((s) => s.controlMode);
   const toggleControlMode = useVoxelStore((s) => s.toggleControlMode);
+  const materialStyle = useVoxelStore((s) => s.materialStyle);
+  const toggleMaterialStyle = useVoxelStore((s) => s.toggleMaterialStyle);
   const voxelCount = useVoxelStore((s) => s.voxelCount);
   const fps = useVoxelStore((s) => s.fps);
   const inputMode = useVoxelStore((s) => s.inputMode);
@@ -176,6 +178,17 @@ export function VoxelHUD({
             }`}
           >
             {controlMode === 'attack' ? '攻擊模式 (Q)' : '視角模式 (Q)'}
+          </button>
+          <button
+            type="button"
+            onClick={toggleMaterialStyle}
+            className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold backdrop-blur active:scale-95 ${
+              materialStyle === 'smooth'
+                ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-200'
+                : 'border-white/25 bg-slate-900/85 text-slate-100'
+            }`}
+          >
+            {materialStyle === 'smooth' ? '平滑材質' : '像素材質'}
           </button>
           <button
             type="button"

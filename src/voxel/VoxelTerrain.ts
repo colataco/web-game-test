@@ -35,9 +35,21 @@ const BLOCK_TYPES: BlockType[] = [
   'glass',
   'roof',
   'water',
+  'scorched',
+  'cut',
 ];
 
 const TRANSPARENT_TYPES = new Set<BlockType>(['glass', 'water', 'leaves']);
+const SCORCHABLE_TYPES = new Set<BlockType>([
+  'building',
+  'stone',
+  'wood',
+  'roof',
+  'road',
+  'sidewalk',
+  'dirt',
+  'grass',
+]);
 
 /** Side length (in voxels, x and z) of one render chunk. */
 export const CHUNK_SIZE = 8;
@@ -54,6 +66,8 @@ export const BLOCK_COLORS: Record<BlockType, number> = {
   glass: 0x7dd3fc,
   roof: 0x525866,
   water: 0x2563eb,
+  scorched: 0x2a2725,
+  cut: 0x9c7b63,
 };
 
 const BLOCK_ACCENTS: Record<BlockType, number> = {
@@ -68,6 +82,8 @@ const BLOCK_ACCENTS: Record<BlockType, number> = {
   glass: 0xe0f2fe,
   roof: 0x3f4552,
   water: 0x3b82f6,
+  scorched: 0x111111,
+  cut: 0xe8d5c0,
 };
 
 export function voxelKey(x: number, y: number, z: number): string {
@@ -124,6 +140,163 @@ function createVoxelTexture(baseHex: number, accentHex: number): THREE.CanvasTex
   return texture;
 }
 
+function createSmoothTexture(
+  baseHex: number,
+  accentHex: number,
+  isScorched: boolean
+): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const base = new THREE.Color(baseHex);
+    const accent = new THREE.Color(accentHex);
+
+    const grad = ctx.createLinearGradient(0, 0, size, size);
+    grad.addColorStop(0, `#${base.getHexString()}`);
+    grad.addColorStop(1, `#${accent.getHexString()}`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle smooth material grain
+    for (let i = 0; i < 120; i++) {
+      const px = Math.floor(deterministicRandom2D(i, baseHex, 41) * size);
+      const py = Math.floor(deterministicRandom2D(i, accentHex, 59) * size);
+      const alpha = isScorched ? 0.16 : 0.05;
+      ctx.fillStyle = i % 2 === 0 ? `rgba(255,255,255,${alpha})` : `rgba(0,0,0,${alpha})`;
+      ctx.fillRect(px, py, 2, 2);
+    }
+
+    if (isScorched) {
+      // Cracks & charred slash marks on damaged surface
+      ctx.strokeStyle = 'rgba(8, 8, 10, 0.85)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(6, 12);
+      ctx.lineTo(28, 30);
+      ctx.lineTo(56, 50);
+      ctx.moveTo(28, 30);
+      ctx.lineTo(44, 16);
+      ctx.moveTo(22, 46);
+      ctx.lineTo(36, 36);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else {
+      // Soft bevel border for sleek architectural look
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** Cut-face texture: base block color, pale fractured interior and jagged crack lines. */
+function createFractureTexture(baseHex: number, accentHex: number, smooth: boolean): THREE.CanvasTexture {
+  const size = smooth ? 64 : 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = `#${new THREE.Color(baseHex).getHexString()}`;
+    ctx.fillRect(0, 0, size, size);
+
+    // Pale, rough interior exposed by the fracture
+    ctx.fillStyle = 'rgba(245, 239, 230, 0.55)';
+    ctx.fillRect(0, 0, size, Math.max(2, size * 0.12));
+    ctx.fillRect(0, size - Math.max(2, size * 0.1), size, Math.max(2, size * 0.1));
+
+    for (let i = 0; i < size * 2; i++) {
+      const px = Math.floor(deterministicRandom2D(i, baseHex, 73) * size);
+      const py = Math.floor(deterministicRandom2D(i, accentHex, 79) * size);
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.14)';
+      ctx.fillRect(px, py, smooth ? 2 : 1, smooth ? 2 : 1);
+    }
+
+    // Jagged crack line, deterministic per block color
+    ctx.strokeStyle = 'rgba(20, 16, 14, 0.7)';
+    ctx.lineWidth = smooth ? 1.5 : 1;
+    ctx.beginPath();
+    let cx = size * (0.1 + deterministicRandom2D(3, baseHex, 83) * 0.2);
+    let cy = size * 0.05;
+    ctx.moveTo(cx, cy);
+    const steps = smooth ? 9 : 5;
+    for (let s = 1; s <= steps; s++) {
+      cx += (deterministicRandom2D(s, baseHex, 89) - 0.3) * size * 0.22;
+      cy = (s / steps) * size * 0.95;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
+  texture.minFilter = smooth ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** Flat sliced cross-section texture for Fruit-Ninja cut cap faces: bright interior + subtle grain + seared edge. */
+function createCutCapTexture(baseHex: number, smooth: boolean): THREE.CanvasTexture {
+  const size = smooth ? 64 : 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const inner = new THREE.Color(baseHex).lerp(new THREE.Color(0xf5efe6), 0.42);
+    ctx.fillStyle = `#${inner.getHexString()}`;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle sliced interior striations
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = smooth ? 1.5 : 1;
+    const step = smooth ? 8 : 4;
+    for (let y = step; y < size; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y + (deterministicRandom2D(y, baseHex, 97) - 0.5) * 3);
+      ctx.stroke();
+    }
+
+    // Fine internal speckles
+    for (let i = 0; i < size; i++) {
+      const px = Math.floor(deterministicRandom2D(i, baseHex, 101) * size);
+      const py = Math.floor(deterministicRandom2D(i, baseHex, 103) * size);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.16)' : 'rgba(30, 22, 18, 0.14)';
+      ctx.fillRect(px, py, smooth ? 2 : 1, smooth ? 2 : 1);
+    }
+
+    // Crisp seared blade rim
+    ctx.strokeStyle = 'rgba(32, 24, 20, 0.65)';
+    ctx.lineWidth = smooth ? 3 : 1;
+    ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
+  texture.minFilter = smooth ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 export class VoxelTerrain {
   public halfSize = 16;
   public readonly group = new THREE.Group();
@@ -138,6 +311,14 @@ export class VoxelTerrain {
   /** Highest solid voxel y per (x, z) column. */
   private columnTops = new Map<string, number>();
   private materials = new Map<BlockType, THREE.MeshLambertMaterial>();
+  private pixelTextures = new Map<BlockType, THREE.CanvasTexture>();
+  private smoothTextures = new Map<BlockType, THREE.CanvasTexture>();
+  private fractureMaterials = new Map<BlockType, THREE.MeshLambertMaterial>();
+  private fracturePixelTextures = new Map<BlockType, THREE.CanvasTexture>();
+  private fractureSmoothTextures = new Map<BlockType, THREE.CanvasTexture>();
+  private cutCapMaterials = new Map<BlockType, THREE.MeshLambertMaterial>();
+  private cutCapPixelTextures = new Map<BlockType, THREE.CanvasTexture>();
+  private cutCapSmoothTextures = new Map<BlockType, THREE.CanvasTexture>();
   private textures: THREE.CanvasTexture[] = [];
   private activeOsmMap: VoxelMapData | null = null;
 
@@ -145,22 +326,128 @@ export class VoxelTerrain {
     this.cubeGeometry = new THREE.BoxGeometry(1, 1, 1);
 
     for (const type of BLOCK_TYPES) {
-      const tex = createVoxelTexture(BLOCK_COLORS[type], BLOCK_ACCENTS[type]);
-      this.textures.push(tex);
+      // Cut (kerf) voxels show a sliced interior instead of the outer voxel skin
+      const pixelTex =
+        type === 'cut'
+          ? createCutCapTexture(BLOCK_COLORS[type], false)
+          : createVoxelTexture(BLOCK_COLORS[type], BLOCK_ACCENTS[type]);
+      const smoothTex =
+        type === 'cut'
+          ? createCutCapTexture(BLOCK_COLORS[type], true)
+          : createSmoothTexture(BLOCK_COLORS[type], BLOCK_ACCENTS[type], type === 'scorched');
+      this.pixelTextures.set(type, pixelTex);
+      this.smoothTextures.set(type, smoothTex);
+      this.textures.push(pixelTex, smoothTex);
+
       const isTransparent = type === 'glass' || type === 'water';
       const mat = new THREE.MeshLambertMaterial({
-        map: tex,
+        map: pixelTex,
         transparent: isTransparent,
         opacity: type === 'glass' ? 0.72 : type === 'water' ? 0.82 : 1,
       });
       this.materials.set(type, mat);
+
+      const fracturePixel = createFractureTexture(BLOCK_COLORS[type], BLOCK_ACCENTS[type], false);
+      const fractureSmooth = createFractureTexture(BLOCK_COLORS[type], BLOCK_ACCENTS[type], true);
+      this.fracturePixelTextures.set(type, fracturePixel);
+      this.fractureSmoothTextures.set(type, fractureSmooth);
+      this.textures.push(fracturePixel, fractureSmooth);
+      this.fractureMaterials.set(
+        type,
+        new THREE.MeshLambertMaterial({
+          map: fracturePixel,
+          transparent: isTransparent,
+          opacity: type === 'glass' ? 0.72 : type === 'water' ? 0.82 : 1,
+        })
+      );
+
+      const cutCapPixel = createCutCapTexture(BLOCK_COLORS[type], false);
+      const cutCapSmooth = createCutCapTexture(BLOCK_COLORS[type], true);
+      this.cutCapPixelTextures.set(type, cutCapPixel);
+      this.cutCapSmoothTextures.set(type, cutCapSmooth);
+      this.textures.push(cutCapPixel, cutCapSmooth);
+      this.cutCapMaterials.set(
+        type,
+        new THREE.MeshLambertMaterial({
+          map: cutCapPixel,
+          transparent: isTransparent,
+          opacity: type === 'glass' ? 0.72 : type === 'water' ? 0.82 : 1,
+        })
+      );
     }
 
     this.generateProcedural();
   }
 
+  public setMaterialStyle(style: 'pixel' | 'smooth'): void {
+    const texMap = style === 'smooth' ? this.smoothTextures : this.pixelTextures;
+    const fractureMap = style === 'smooth' ? this.fractureSmoothTextures : this.fracturePixelTextures;
+    const cutCapMap = style === 'smooth' ? this.cutCapSmoothTextures : this.cutCapPixelTextures;
+    for (const type of BLOCK_TYPES) {
+      const mat = this.materials.get(type);
+      const tex = texMap.get(type);
+      if (mat && tex) {
+        mat.map = tex;
+        mat.needsUpdate = true;
+      }
+      const fracMat = this.fractureMaterials.get(type);
+      const fracTex = fractureMap.get(type);
+      if (fracMat && fracTex) {
+        fracMat.map = fracTex;
+        fracMat.needsUpdate = true;
+      }
+      const capMat = this.cutCapMaterials.get(type);
+      const capTex = cutCapMap.get(type);
+      if (capMat && capTex) {
+        capMat.map = capTex;
+        capMat.needsUpdate = true;
+      }
+    }
+  }
+
+  /** Turns remaining solid voxels adjacent to removed coordinates into cracked/scorched cut faces. */
+  public markScorchedAround(removedCoords: Iterable<VoxelCoord>): void {
+    const offsets: ReadonlyArray<readonly [number, number, number]> = [
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0, 0, 1],
+      [0, 0, -1],
+    ];
+    let changed = false;
+    for (const c of removedCoords) {
+      for (const [dx, dy, dz] of offsets) {
+        const nx = c.x + dx;
+        const ny = c.y + dy;
+        const nz = c.z + dz;
+        if (ny <= 0) continue;
+        const k = voxelKey(nx, ny, nz);
+        const type = this.voxels.get(k);
+        if (type && SCORCHABLE_TYPES.has(type)) {
+          this.voxels.set(k, 'scorched');
+          this.dirtyChunks.add(chunkKeyOf(nx, nz));
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.flushDirty();
+    }
+  }
+
   public getMaterial(type: BlockType): THREE.MeshLambertMaterial {
     return this.materials.get(type)!;
+  }
+
+  /** Material for falling fragments: block color with a fractured interior and crack texture. */
+  public getFractureMaterial(type: BlockType): THREE.MeshLambertMaterial {
+    return this.fractureMaterials.get(type)!;
+  }
+
+  /** Material for flat plane-sliced cross-section caps (Fruit-Ninja style interior). */
+  public getCutCapMaterial(type: BlockType): THREE.MeshLambertMaterial {
+    return this.cutCapMaterials.get(type)!;
   }
 
   public generateProcedural(): void {
@@ -635,6 +922,23 @@ export class VoxelTerrain {
     return 0.5;
   }
 
+  /**
+   * Changes the block type of an existing solid voxel in place (keeps it solid and collidable).
+   * Used for kerf cuts so the voxel stays in the world but renders as a sliced interior.
+   */
+  public setVoxelType(x: number, y: number, z: number, type: BlockType): boolean {
+    const key = voxelKey(x, y, z);
+    if (!this.voxels.has(key) || y <= 0) return false;
+    this.voxels.set(key, type);
+    this.dirtyChunks.add(chunkKeyOf(x, z));
+    return true;
+  }
+
+  /** Flushes pending chunk rebuilds after one or more setVoxelType calls. */
+  public commitVoxelChanges(): void {
+    this.flushDirty();
+  }
+
   /** Removes voxels (bedrock at y = 0 is never removed) and rebuilds only the affected chunks. */
   public removeVoxels(keys: Iterable<string>): RemovedVoxel[] {
     const removed: RemovedVoxel[] = [];
@@ -709,6 +1013,12 @@ export class VoxelTerrain {
     this.resetStorage();
     this.cubeGeometry.dispose();
     for (const mat of this.materials.values()) {
+      mat.dispose();
+    }
+    for (const mat of this.fractureMaterials.values()) {
+      mat.dispose();
+    }
+    for (const mat of this.cutCapMaterials.values()) {
       mat.dispose();
     }
     for (const tex of this.textures) {

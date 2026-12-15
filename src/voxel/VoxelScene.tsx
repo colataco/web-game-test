@@ -65,8 +65,8 @@ export function VoxelScene() {
   }, []);
 
   return (
-    <section className="relative h-full w-full overflow-hidden bg-sky-300">
-      <div ref={containerRef} className="h-full w-full" />
+    <section className="relative h-full w-full touch-none select-none overflow-hidden bg-sky-300">
+      <div ref={containerRef} className="h-full w-full touch-none select-none" />
       <VoxelHUD
         onCast={handleCast}
         onReset={handleReset}

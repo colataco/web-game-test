@@ -77,6 +77,8 @@ export class VoxelWorld {
   private pointerInAttackMode = false;
   private swipeHitClose = false;
   private lastSwipeCutTime = 0;
+  private swipePoints: Array<{ x: number; y: number }> = [];
+  private swipeStrokeId = 0;
 
   private unsubscribeStore: (() => void) | null = null;
 
@@ -139,12 +141,16 @@ export class VoxelWorld {
     // Place player on surface at spawn
     this.resetPlayerPosition();
 
-    // Sync initial attack type with store
-    const initialAttack = useVoxelStore.getState().selectedAttack;
-    this.hand.setAttackType(initialAttack);
+    // Sync initial attack type & material style with store
+    const initialState = useVoxelStore.getState();
+    this.hand.setAttackType(initialState.selectedAttack);
+    this.terrain.setMaterialStyle(initialState.materialStyle);
     this.unsubscribeStore = useVoxelStore.subscribe((state, prev) => {
       if (state.selectedAttack !== prev.selectedAttack) {
         this.hand.setAttackType(state.selectedAttack);
+      }
+      if (state.materialStyle !== prev.materialStyle) {
+        this.terrain.setMaterialStyle(state.materialStyle);
       }
     });
 
@@ -422,12 +428,17 @@ export class VoxelWorld {
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('pointercancel', this.onPointerUp);
+    dom.addEventListener('touchmove', this.onTouchMovePrevent, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.clearMovementInputs);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     window.addEventListener('resize', this.onResize);
   }
+
+  private onTouchMovePrevent = (e: TouchEvent): void => {
+    e.preventDefault();
+  };
 
   private onPointerDown = (e: PointerEvent): void => {
     if (this.activePointerId !== null) return;
@@ -440,6 +451,8 @@ export class VoxelWorld {
     this.pointerInAttackMode = useVoxelStore.getState().controlMode === 'attack';
     this.swipeHitClose = false;
     this.lastSwipeCutTime = 0;
+    this.swipeStrokeId++;
+    this.swipePoints = [{ x: e.clientX, y: e.clientY }];
     this.renderer.domElement.setPointerCapture(e.pointerId);
   };
 
@@ -453,13 +466,25 @@ export class VoxelWorld {
     const totalDist = Math.hypot(e.clientX - this.pointerStartX, e.clientY - this.pointerStartY);
 
     if (this.pointerInAttackMode) {
+      const lastPt = this.swipePoints[this.swipePoints.length - 1];
+      if (!lastPt || Math.hypot(e.clientX - lastPt.x, e.clientY - lastPt.y) >= 10) {
+        if (this.swipePoints.length < 24) {
+          this.swipePoints.push({ x: e.clientX, y: e.clientY });
+        }
+      }
+
       if (totalDist > 18) {
         this.pointerDragged = true;
         const now = performance.now();
         if (now - this.lastSwipeCutTime >= 45) {
           this.lastSwipeCutTime = now;
           const ray = this.getRayFromClientPoint(e.clientX, e.clientY);
-          if (this.attackSystem.performSwipeCut(ray.origin, ray.direction)) {
+          const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+          const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+          const swipeDirWorld = camRight
+            .multiplyScalar(e.clientX - this.pointerStartX)
+            .addScaledVector(camUp, -(e.clientY - this.pointerStartY));
+          if (this.attackSystem.performSwipeCut(ray.origin, ray.direction, swipeDirWorld, this.swipeStrokeId)) {
             this.swipeHitClose = true;
             this.hand.triggerCastAnimation();
             useVoxelStore.getState().setStats(this.terrain.getVoxelCount(), this.currentFps);
@@ -489,17 +514,46 @@ export class VoxelWorld {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
 
       if (this.pointerDragged) {
-        // Swipe gesture: if no close-range blocks were cut, fire a long-range sword wave
+        // Swipe gesture: if no close-range blocks were cut, fire a long-range sword wave matching the swipe shape
         if (!this.swipeHitClose) {
-          const midX = (this.pointerStartX + e.clientX) * 0.5;
-          const midY = (this.pointerStartY + e.clientY) * 0.5;
+          const lastPt = this.swipePoints[this.swipePoints.length - 1];
+          if (!lastPt || Math.hypot(e.clientX - lastPt.x, e.clientY - lastPt.y) >= 4) {
+            this.swipePoints.push({ x: e.clientX, y: e.clientY });
+          }
+
+          let sumX = 0;
+          let sumY = 0;
+          for (const p of this.swipePoints) {
+            sumX += p.x;
+            sumY += p.y;
+          }
+          const midX = sumX / this.swipePoints.length;
+          const midY = sumY / this.swipePoints.length;
+
+          const rect = this.renderer.domElement.getBoundingClientRect();
+          const minDim = Math.max(1, Math.min(rect.width, rect.height));
+          const localPoints = this.swipePoints.map((p) => ({
+            x: (p.x - midX) / minDim,
+            y: -(p.y - midY) / minDim,
+          }));
+
           const ray = this.getRayFromClientPoint(midX, midY);
-          const slashAngle = Math.atan2(
-            -(e.clientY - this.pointerStartY),
-            e.clientX - this.pointerStartX
-          );
+          const cameraRight = new THREE.Vector3(1, 0, 0)
+            .applyQuaternion(this.camera.quaternion)
+            .normalize();
+          const cameraUp = new THREE.Vector3(0, 1, 0)
+            .applyQuaternion(this.camera.quaternion)
+            .normalize();
+
           this.hand.triggerCastAnimation();
-          this.attackSystem.launchSwordWave(this.camera.position.clone(), ray.direction, slashAngle);
+          this.attackSystem.launchSwordWave(
+            this.camera.position.clone(),
+            ray.direction,
+            localPoints,
+            cameraRight,
+            cameraUp,
+            this.swipeStrokeId
+          );
         }
       } else {
         // Tap / click: fire straight missile, parabolic grenade, or push toward clicked point
@@ -670,6 +724,7 @@ export class VoxelWorld {
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('pointercancel', this.onPointerUp);
+    dom.removeEventListener('touchmove', this.onTouchMovePrevent);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.clearMovementInputs);
